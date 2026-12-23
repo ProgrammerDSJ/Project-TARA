@@ -1,0 +1,45 @@
+# Python virtual environments & caches
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+build/
+
+# Personal config, databases, captures, and runtime artifacts
+config.json
+mcp_registry.json
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.npy
+captures/
+data/
+logs/
+*.log
+*.bak
+.env
+.env.*
+
+# Media & temporary recordings
+*.png
+*.jpg
+*.jpeg
+*.mp4
+*.wav
+*.mp3
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
