@@ -22,7 +22,12 @@ from adapters.adapter_registry import create_adapter, detect_available_adapters
 from adapters.agy_adapter import FALLBACK_MODELS
 from adapters.base import BaseAgentAdapter
 from brain_service import BrainService
-from capture import ScreenRecorder, SnipOverlay, capture_fullscreen
+from capture import (
+    ScreenRecorder,
+    SnipOverlay,
+    capture_fullscreen,
+    capture_window_hwnd,
+)
 from config import TaraConfig, load_config, save_config
 from hotkeys import GlobalHotkeyManager
 from ui_floating import (
@@ -82,6 +87,7 @@ class TaraApp:
         self.spotlight.send_requested.connect(self._on_send_requested)
         self.spotlight.snip_requested.connect(self.start_snip)
         self.spotlight.fullscreen_requested.connect(self.take_fullscreen_shot)
+        self.spotlight.window_capture_requested.connect(self.capture_specific_window)
         self.spotlight.record_requested.connect(self.toggle_recording)
         self.spotlight.dictate_requested.connect(self.toggle_dictation)
         self.spotlight.new_session_requested.connect(self._on_new_session)
@@ -354,20 +360,21 @@ class TaraApp:
             self.orb.show()
 
     def take_fullscreen_shot(self) -> None:
-        self._was_orb_visible = self.orb.isVisible()
-        self.spotlight.hide()
-        self.orb.hide()
-        QTimer.singleShot(130, self._do_fullscreen_shot)
-
-    def _do_fullscreen_shot(self) -> None:
+        # TARA is already invisible to capture via WDA_EXCLUDEFROMCAPTURE, so grab immediately!
         try:
             path = capture_fullscreen()
             self._on_capture_ready(str(path))
         except Exception as exc:
-            if self.config.show_floating_orb:
-                self.orb.show()
             self.spotlight.summon()
             self.spotlight.show_error(f"Screenshot failed: {exc}")
+
+    def capture_specific_window(self, hwnd: int) -> None:
+        try:
+            path = capture_window_hwnd(hwnd)
+            self._on_capture_ready(str(path))
+        except Exception as exc:
+            self.spotlight.summon()
+            self.spotlight.show_error(f"Window capture failed: {exc}")
 
     def _on_capture_ready(self, file_path: str) -> None:
         if self.config.show_floating_orb:

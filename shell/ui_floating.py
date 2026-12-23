@@ -43,7 +43,11 @@ from PySide6.QtWidgets import (
 )
 
 from adapters.agy_adapter import FALLBACK_MODELS
-from capture import list_audio_devices
+from capture import (
+    exclude_window_from_capture,
+    list_audio_devices,
+    list_capturable_windows,
+)
 from chat_widgets import (
     AssistantMessage,
     ComposerEdit,
@@ -283,6 +287,7 @@ class FloatingOrb(QWidget):
 
     def __init__(self) -> None:
         super().__init__()
+        self.setWindowTitle("Project TARA Orb")
         self.setWindowFlags(Qt.WindowStaysOnTopHint | Qt.FramelessWindowHint | Qt.Tool)
         self.setAttribute(Qt.WA_TranslucentBackground, True)
         self.setFixedSize(38, 38)
@@ -298,6 +303,10 @@ class FloatingOrb(QWidget):
         if screen:
             avail = screen.availableGeometry()
             self.move(avail.right() - 56, avail.bottom() - 56)
+
+    def showEvent(self, event) -> None:  # type: ignore[override]
+        super().showEvent(event)
+        exclude_window_from_capture(self)
 
     def set_busy(self, busy: bool) -> None:
         self._busy = busy
@@ -358,6 +367,7 @@ class RecordingBadge(QWidget):
 
     def __init__(self) -> None:
         super().__init__()
+        self.setWindowTitle("Project TARA Recording")
         self.setWindowFlags(Qt.WindowStaysOnTopHint | Qt.FramelessWindowHint | Qt.Tool)
         self.setAttribute(Qt.WA_TranslucentBackground, True)
         self._seconds = 0
@@ -409,6 +419,7 @@ class RecordingBadge(QWidget):
             self.move(avail.center().x() - self.width() // 2, avail.top() + 14)
         self._timer.start()
         self.show()
+        exclude_window_from_capture(self)
         self.raise_()
 
     def stop_badge(self) -> None:
@@ -427,6 +438,7 @@ class SpotlightWidget(QWidget):
     send_requested = Signal(str, list)
     snip_requested = Signal()
     fullscreen_requested = Signal()
+    window_capture_requested = Signal(int)
     record_requested = Signal()
     dictate_requested = Signal()
     new_session_requested = Signal()
@@ -449,6 +461,7 @@ class SpotlightWidget(QWidget):
         current_model: str = "",
     ) -> None:
         super().__init__()
+        self.setWindowTitle("Project TARA")
         self.setWindowFlags(Qt.WindowStaysOnTopHint | Qt.FramelessWindowHint | Qt.Tool)
         self.setAttribute(Qt.WA_TranslucentBackground, True)
         self.setAcceptDrops(True)
@@ -964,11 +977,16 @@ class SpotlightWidget(QWidget):
                 self._drag_offset = None
         return super().eventFilter(obj, event)
 
+    def showEvent(self, event) -> None:  # type: ignore[override]
+        super().showEvent(event)
+        exclude_window_from_capture(self)
+
     def summon(self) -> None:
         if not self.isVisible():
             self._apply_compact_size()
             self._position_initial()
         self.show()
+        exclude_window_from_capture(self)
         self.raise_()
         self.activateWindow()
         self.input_edit.setFocus()
@@ -1099,8 +1117,26 @@ class SpotlightWidget(QWidget):
         menu = QMenu(self)
         menu.setStyleSheet(THEME_STYLE)
         menu.addAction("Attach image / file…", self._pick_file)
-        menu.addAction("Region snip  (Ctrl+Shift+S)", self.snip_requested.emit)
-        menu.addAction("Full-screen capture", self.fullscreen_requested.emit)
+        menu.addAction("Smart Snip — Hover window or drag  (Ctrl+Shift+S)", self.snip_requested.emit)
+        menu.addAction("Full-screen capture (TARA hidden)", self.fullscreen_requested.emit)
+
+        win_sub = menu.addMenu("Capture open window")
+        open_wins = list_capturable_windows(limit=16, include_minimized=True)
+        if not open_wins:
+            none_act = QAction("(No other open windows detected)", win_sub)
+            none_act.setEnabled(False)
+            win_sub.addAction(none_act)
+        else:
+            for w in open_wins:
+                proc = (w.get("process") or "").replace(".exe", "")
+                title = (w.get("title") or "").replace("\n", " ").strip()
+                if len(title) > 38:
+                    title = title[:35] + "…"
+                label = f"[{proc}]  {title}" if proc else title
+                hwnd = int(w["hwnd"])
+                win_sub.addAction(label, lambda _=False, h=hwnd: self.window_capture_requested.emit(h))
+
+        menu.addSeparator()
         menu.addAction("Record screen  (Ctrl+Shift+R)", self.record_requested.emit)
         menu.exec(self.plus_btn.mapToGlobal(QPoint(0, -menu.sizeHint().height() - 4)))
 

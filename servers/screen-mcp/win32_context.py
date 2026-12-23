@@ -28,7 +28,17 @@ except Exception:
         pass
 
 DWMWA_CLOAKED = 14
+DWMWA_EXTENDED_FRAME_BOUNDS = 9
 dwmapi = getattr(ctypes.windll, "dwmapi", None)
+
+IGNORED_TITLES = {
+    "Program Manager",
+    "Windows Input Experience",
+    "Project TARA",
+    "Project TARA Orb",
+    "Project TARA Recording",
+    "Project TARA Snip",
+}
 
 
 class _RECT(ctypes.Structure):
@@ -65,11 +75,22 @@ def _window_info(hwnd: int) -> dict[str, Any] | None:
     buf = ctypes.create_unicode_buffer(length + 1)
     user32.GetWindowTextW(hwnd, buf, length + 1)
     title = buf.value.strip()
-    if not title or title in ("Program Manager", "Windows Input Experience"):
+    if not title or title in IGNORED_TITLES:
         return None
 
     rect = _RECT()
-    user32.GetWindowRect(hwnd, ctypes.byref(rect))
+    used_dwm = False
+    if dwmapi is not None:
+        res = dwmapi.DwmGetWindowAttribute(
+            wintypes.HWND(hwnd),
+            wintypes.DWORD(DWMWA_EXTENDED_FRAME_BOUNDS),
+            ctypes.byref(rect),
+            ctypes.sizeof(rect),
+        )
+        if res == 0 and (rect.right - rect.left) > 40 and (rect.bottom - rect.top) > 40:
+            used_dwm = True
+    if not used_dwm:
+        user32.GetWindowRect(hwnd, ctypes.byref(rect))
     w = rect.right - rect.left
     h = rect.bottom - rect.top
     minimized = bool(user32.IsIconic(hwnd))
@@ -95,13 +116,20 @@ def _window_info(hwnd: int) -> dict[str, Any] | None:
 
 
 def get_foreground_window() -> dict[str, Any] | None:
-    """Return metadata for the currently active (foreground) window."""
+    """Return metadata for the currently active app window (automatically skipping TARA herself)."""
     hwnd = int(user32.GetForegroundWindow() or 0)
-    return _window_info(hwnd)
+    info = _window_info(hwnd)
+    if info is not None:
+        return info
+    # If TARA's overlay/orb is currently focused, return the top non-minimized app directly behind her
+    for win in list_visible_windows(limit=15):
+        if not win.get("minimized"):
+            return win
+    return None
 
 
 def list_visible_windows(limit: int = 25) -> list[dict[str, Any]]:
-    """Enumerate visible top-level application windows in Z-order."""
+    """Enumerate visible top-level application windows in Z-order (excluding TARA)."""
     results: list[dict[str, Any]] = []
     fg_hwnd = int(user32.GetForegroundWindow() or 0)
 
@@ -115,6 +143,12 @@ def list_visible_windows(limit: int = 25) -> list[dict[str, Any]]:
         return len(results) < limit
 
     user32.EnumWindows(_enum_cb, 0)
+    # If foreground was TARA (filtered out), mark the top non-minimized app behind her as active
+    if results and not any(w["is_active"] for w in results):
+        for w in results:
+            if not w["minimized"]:
+                w["is_active"] = True
+                break
     return results
 
 

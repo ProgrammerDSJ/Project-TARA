@@ -78,3 +78,25 @@ def test_win32_and_uia_on_real_window() -> None:
     finally:
         win.close()
         app.processEvents()
+
+
+def test_tara_own_windows_are_excluded_from_screen_context() -> None:
+    """Ensure Project TARA's own overlay windows are never returned as the target screen."""
+    from PySide6.QtWidgets import QApplication, QWidget
+
+    app = QApplication.instance() or QApplication([])
+    tara_win = QWidget()
+    tara_win.setWindowTitle("Project TARA")
+    tara_win.resize(400, 300)
+    tara_win.show()
+    app.processEvents()
+
+    try:
+        ctx = json.loads(server.screen_get_context(include_url=False, max_windows=30))
+        titles = [w["title"] for w in ctx["open_windows"]]
+        assert "Project TARA" not in titles
+        if ctx["active_window"]:
+            assert ctx["active_window"]["title"] != "Project TARA"
+    finally:
+        tara_win.close()
+        app.processEvents()
