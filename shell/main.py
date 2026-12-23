@@ -38,6 +38,7 @@ from ui_floating import (
     _draw_spark,
 )
 from voice.dictator import RealtimeDictator
+from voice.enroll_dialog import VoiceEnrollDialog
 
 
 def _build_tray_icon() -> QIcon:
@@ -60,7 +61,12 @@ class TaraApp:
         self.app = qt_app
         self.config = load_config()
         self.recorder = ScreenRecorder()
-        self.dictator = RealtimeDictator(model_size=self.config.stt_model)
+        self.dictator = RealtimeDictator(
+            model_size=self.config.stt_model,
+            clean_audio=self.config.voice_clean_enabled,
+            voiceprint_enabled=self.config.voiceprint_enabled,
+            voiceprint_threshold=self.config.voiceprint_threshold,
+        )
         self._snip_overlay: SnipOverlay | None = None
         self._available_models: list[tuple[str, str]] = list(FALLBACK_MODELS)
         self._available_adapters = detect_available_adapters(self.config)
@@ -93,6 +99,7 @@ class TaraApp:
         self.spotlight.new_session_requested.connect(self._on_new_session)
         self.spotlight.resume_chat_requested.connect(self._on_resume_chat)
         self.spotlight.settings_requested.connect(self.open_settings)
+        self.spotlight.voice_enroll_requested.connect(self.open_voice_enrollment)
         self.spotlight.toggle_orb_requested.connect(self.toggle_orb)
         self.spotlight.adapter_selected.connect(self._on_adapter_selected)
         self.spotlight.model_selected.connect(self._on_model_selected)
@@ -106,6 +113,10 @@ class TaraApp:
         self.dictator.transcript_updated.connect(self.spotlight.set_dictated_text)
         self.dictator.final_ready.connect(self.spotlight.set_dictated_text)
         self.dictator.error_occurred.connect(self._on_agent_error)
+
+        # Pre-warm Whisper + GTCRN denoiser + speaker verifier in background for 0ms mic start
+        if self.config.prewarm_stt:
+            QTimer.singleShot(3000, self.dictator.prewarm_async)
 
         # Sync external transcripts & populate Recent Chats in background so startup is instant
         self._sync_brain_async()
@@ -136,6 +147,10 @@ class TaraApp:
         act_orb = QAction("Show / Hide Floating Orb", menu)
         act_orb.triggered.connect(self.toggle_orb)
         menu.addAction(act_orb)
+
+        act_voice = QAction("Voiceprint Enrollment…", menu)
+        act_voice.triggered.connect(self.open_voice_enrollment)
+        menu.addAction(act_voice)
 
         act_settings = QAction("Settings…", menu)
         act_settings.triggered.connect(self.open_settings)
@@ -412,18 +427,32 @@ class TaraApp:
         else:
             self.dictator.stop()
 
+    def open_voice_enrollment(self) -> None:
+        if self.dictator.is_listening:
+            self.dictator.stop()
+        dlg = VoiceEnrollDialog(
+            voiceprint=self.dictator.voiceprint,
+            cleaner=self.dictator.cleaner,
+            threshold=self.config.voiceprint_threshold,
+            parent=self.spotlight if self.spotlight.isVisible() else None,
+        )
+        dlg.exec()
+
     def open_settings(self) -> None:
         self._available_adapters = detect_available_adapters(self.config)
         dlg = SettingsDialog(
             self.config,
             adapters=self._available_adapters,
             models=self._available_models,
+            voiceprint=self.dictator.voiceprint,
+            cleaner=self.dictator.cleaner,
             parent=self.spotlight if self.spotlight.isVisible() else None,
         )
         dlg.login_requested.connect(self.adapter.launch_login)
         if dlg.exec():
             new_cfg = dlg.build_config()
             adapter_changed = new_cfg.active_adapter != self.adapter.adapter_id
+            stt_changed = new_cfg.stt_model != self.config.stt_model
             self.config = new_cfg
             save_config(self.config)
             if adapter_changed:
@@ -432,7 +461,14 @@ class TaraApp:
                 self.adapter.reconfigure(self.config)
             self.brain = self._init_brain(self.config)
             self._sync_brain_async()
-            self.dictator.set_model_size(self.config.stt_model)
+            self.dictator.configure(
+                model_size=self.config.stt_model,
+                clean_audio=self.config.voice_clean_enabled,
+                voiceprint_enabled=self.config.voiceprint_enabled,
+                voiceprint_threshold=self.config.voiceprint_threshold,
+            )
+            if self.config.prewarm_stt and stt_changed:
+                self.dictator.prewarm_async()
             self.spotlight.set_current_model(self.config.model)
             if self.config.show_floating_orb:
                 self.orb.show()

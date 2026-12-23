@@ -37,6 +37,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSizeGrip,
+    QSlider,
     QSpinBox,
     QVBoxLayout,
     QWidget,
@@ -56,7 +57,10 @@ from chat_widgets import (
 )
 from config import CAPTURES_DIR, TaraConfig
 from startup import is_startup_enabled, set_startup_enabled
+from voice.audio_cleaner import AudioCleaner
+from voice.enroll_dialog import VoiceEnrollDialog
 from voice.stt_engine import WHISPER_MODELS
+from voice.voiceprint import VoiceprintManager
 
 
 # ── Clean Vector Icon Helpers ─────────────────────────────────────────────────
@@ -444,6 +448,7 @@ class SpotlightWidget(QWidget):
     new_session_requested = Signal()
     resume_chat_requested = Signal(str)
     settings_requested = Signal()
+    voice_enroll_requested = Signal()
     toggle_orb_requested = Signal()
     adapter_selected = Signal(str)
     model_selected = Signal(str)
@@ -472,6 +477,7 @@ class SpotlightWidget(QWidget):
         self._busy = False
         self._recording = False
         self._dictating = False
+        self._dictate_filtered = False
         self._dictate_seconds = 0
         self._dictate_timer = QTimer(self)
         self._dictate_timer.setInterval(1000)
@@ -1178,6 +1184,7 @@ class SpotlightWidget(QWidget):
         menu.addAction("Open captures folder", self._open_captures)
         menu.addSeparator()
         menu.addAction("Show / hide floating orb", self.toggle_orb_requested.emit)
+        menu.addAction("Voiceprint Enrollment…", self.voice_enroll_requested.emit)
         menu.addAction("Settings…", self.settings_requested.emit)
         menu.addSeparator()
         menu.addAction("Quit TARA", self.quit_requested.emit)
@@ -1308,18 +1315,35 @@ class SpotlightWidget(QWidget):
 
     def set_dictation_state(self, state: str, label: str) -> None:
         if state == "listening":
+            was_active = self._dictating and self._dictate_timer.isActive()
             self._dictating = True
-            self._dictate_seconds = 0
+            self._dictate_filtered = False
+            if not was_active:
+                self._dictate_seconds = 0
+                self._dictate_timer.start()
             self.mic_btn.setIcon(make_icon("stop", "#EF4444", 15))
             self.mic_btn.setStyleSheet(
                 "QPushButton { background-color: rgba(239, 68, 68, 45); "
                 "border: 1px solid rgba(248, 113, 113, 140); border-radius: 14px; }"
             )
-            self.dictate_lbl.setText("● 00:00")
+            self.dictate_lbl.setStyleSheet(
+                "color: #F87171; font-size: 11px; font-weight: 600; padding-right: 4px; background: transparent;"
+            )
+            m, s = divmod(self._dictate_seconds, 60)
+            self.dictate_lbl.setText(f"● {m:02d}:{s:02d}")
             self.dictate_lbl.show()
-            self._dictate_timer.start()
+        elif state == "filtered":
+            self._dictating = True
+            self._dictate_filtered = True
+            self.dictate_lbl.setStyleSheet(
+                "color: #D4A373; font-size: 11px; font-weight: 500; padding-right: 4px; background: transparent;"
+            )
+            m, s = divmod(self._dictate_seconds, 60)
+            self.dictate_lbl.setText(f"● {m:02d}:{s:02d} · {label or 'bg ignored'}")
+            self.dictate_lbl.show()
         elif state in ("loading", "finalizing"):
             self._dictating = True
+            self._dictate_filtered = False
             self._dictate_timer.stop()
             self.mic_btn.setIcon(make_icon("mic", "#F3B082", 16))
             self.mic_btn.setStyleSheet("")
@@ -1330,6 +1354,7 @@ class SpotlightWidget(QWidget):
             self.dictate_lbl.show()
         else:
             self._dictating = False
+            self._dictate_filtered = False
             self._dictate_timer.stop()
             self.mic_btn.setIcon(make_icon("mic", "#A1A1AA", 16))
             self.mic_btn.setStyleSheet("")
@@ -1341,7 +1366,10 @@ class SpotlightWidget(QWidget):
     def _tick_dictate(self) -> None:
         self._dictate_seconds += 1
         m, s = divmod(self._dictate_seconds, 60)
-        self.dictate_lbl.setText(f"● {m:02d}:{s:02d}")
+        if getattr(self, "_dictate_filtered", False):
+            self.dictate_lbl.setText(f"● {m:02d}:{s:02d} · bg ignored")
+        else:
+            self.dictate_lbl.setText(f"● {m:02d}:{s:02d}")
 
     def set_dictated_text(self, text: str) -> None:
         self.input_edit.setPlainText(text)
@@ -1422,11 +1450,15 @@ class SettingsDialog(QDialog):
         config: TaraConfig,
         adapters: list[tuple[str, str]] | None = None,
         models: list[tuple[str, str]] | None = None,
+        voiceprint: VoiceprintManager | None = None,
+        cleaner: AudioCleaner | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("Project TARA — Settings")
-        self.setMinimumWidth(460)
+        self.setMinimumWidth(490)
+        self._voiceprint = voiceprint or VoiceprintManager()
+        self._cleaner = cleaner or AudioCleaner(enable_neural=True)
         self.setStyleSheet(
             "QDialog { background-color: #141414; color: #E4E4E7; "
             "font-family: 'Segoe UI Variable', 'Segoe UI', sans-serif; }"
@@ -1441,10 +1473,10 @@ class SettingsDialog(QDialog):
         self._config = config
 
         layout = QVBoxLayout(self)
-        layout.setSpacing(12)
+        layout.setSpacing(8)
 
         form = QFormLayout()
-        form.setSpacing(10)
+        form.setSpacing(7)
 
         self.adapter_combo = QComboBox()
         for aid, label in (adapters or [("agy", "Antigravity")]):
@@ -1538,6 +1570,43 @@ class SettingsDialog(QDialog):
             self.stt_combo.setCurrentIndex(sidx)
         form.addRow("Dictation Model:", self.stt_combo)
 
+        self.prewarm_check = QCheckBox("Pre-warm Whisper on startup (instant 0ms mic start)")
+        self.prewarm_check.setChecked(config.prewarm_stt)
+        form.addRow("", self.prewarm_check)
+
+        self.voice_clean_check = QCheckBox("Clean & enhance mic audio (GTCRN denoiser + voice leveling)")
+        self.voice_clean_check.setChecked(config.voice_clean_enabled)
+        form.addRow("", self.voice_clean_check)
+
+        self.voiceprint_check = QCheckBox("Voiceprint Lock — transcribe only my enrolled voice")
+        self.voiceprint_check.setChecked(config.voiceprint_enabled)
+        form.addRow("", self.voiceprint_check)
+
+        vp_thresh_row = QHBoxLayout()
+        self.vp_slider = QSlider(Qt.Horizontal)
+        self.vp_slider.setRange(35, 80)
+        self.vp_slider.setValue(int(round(config.voiceprint_threshold * 100)))
+        self.vp_val_lbl = QLabel(f"{self.vp_slider.value() / 100:.2f}")
+        self.vp_val_lbl.setMinimumWidth(34)
+        self.vp_slider.valueChanged.connect(
+            lambda v: self.vp_val_lbl.setText(f"{v / 100:.2f}")
+        )
+        vp_thresh_row.addWidget(self.vp_slider, stretch=1)
+        vp_thresh_row.addWidget(self.vp_val_lbl)
+        form.addRow("Voice Match Strictness:", vp_thresh_row)
+
+        vp_btn_row = QHBoxLayout()
+        self.vp_status_lbl = QLabel("")
+        self.vp_enroll_btn = QPushButton("Enroll / Test Voice…")
+        self.vp_enroll_btn.clicked.connect(self._open_voice_enroll)
+        self.vp_clear_btn = QPushButton("Clear")
+        self.vp_clear_btn.clicked.connect(self._clear_voiceprint)
+        vp_btn_row.addWidget(self.vp_status_lbl, stretch=1)
+        vp_btn_row.addWidget(self.vp_enroll_btn)
+        vp_btn_row.addWidget(self.vp_clear_btn)
+        form.addRow("Voiceprint:", vp_btn_row)
+        self._refresh_voiceprint_status()
+
         layout.addLayout(form)
 
         acct_row = QHBoxLayout()
@@ -1566,6 +1635,33 @@ class SettingsDialog(QDialog):
         if folder:
             self.brain_edit.setText(folder)
 
+    def _refresh_voiceprint_status(self) -> None:
+        if self._voiceprint.is_enrolled():
+            meta = self._voiceprint.get_metadata()
+            cons = meta.get("self_consistency")
+            extra = f" ({int(cons * 100)}%)" if isinstance(cons, (int, float)) else ""
+            self.vp_status_lbl.setText(f"✓ Enrolled{extra}")
+            self.vp_status_lbl.setStyleSheet("color: #4ADE80; font-size: 12px; font-weight: 500;")
+            self.vp_clear_btn.setEnabled(True)
+        else:
+            self.vp_status_lbl.setText("Not enrolled yet")
+            self.vp_status_lbl.setStyleSheet("color: #A1A1AA; font-size: 12px;")
+            self.vp_clear_btn.setEnabled(False)
+
+    def _open_voice_enroll(self) -> None:
+        dlg = VoiceEnrollDialog(
+            voiceprint=self._voiceprint,
+            cleaner=self._cleaner,
+            threshold=self.vp_slider.value() / 100.0,
+            parent=self,
+        )
+        dlg.exec()
+        self._refresh_voiceprint_status()
+
+    def _clear_voiceprint(self) -> None:
+        self._voiceprint.clear()
+        self._refresh_voiceprint_status()
+
     def build_config(self) -> TaraConfig:
         set_startup_enabled(self.startup_check.isChecked())
         return TaraConfig(
@@ -1584,6 +1680,10 @@ class SettingsDialog(QDialog):
             audio_device=str(self.audio_combo.currentData() or ""),
             recording_fps=self.fps_spin.value(),
             stt_model=str(self.stt_combo.currentData() or "large-v3-turbo"),
+            prewarm_stt=self.prewarm_check.isChecked(),
+            voice_clean_enabled=self.voice_clean_check.isChecked(),
+            voiceprint_enabled=self.voiceprint_check.isChecked(),
+            voiceprint_threshold=round(self.vp_slider.value() / 100.0, 2),
             sync_antigravity_transcripts=self._config.sync_antigravity_transcripts,
             sync_claude_transcripts=self._config.sync_claude_transcripts,
             sync_codex_transcripts=self._config.sync_codex_transcripts,

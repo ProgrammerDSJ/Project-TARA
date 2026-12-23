@@ -100,6 +100,18 @@ class MicStream:
                 return np.zeros(0, dtype=np.float32)
             return np.concatenate(self._chunks)
 
+    def drain(self) -> np.ndarray:
+        """Atomically pop and return all newly recorded audio samples since the last drain."""
+        import numpy as np
+
+        with self._lock:
+            if not self._chunks:
+                return np.zeros(0, dtype=np.float32)
+            out = np.concatenate(self._chunks)
+            self._chunks.clear()
+            self._total_samples = 0
+            return out
+
     def duration_seconds(self) -> float:
         with self._lock:
             return self._total_samples / float(self.sample_rate)

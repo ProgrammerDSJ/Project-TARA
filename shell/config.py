@@ -61,6 +61,10 @@ class TaraConfig:
     audio_device: str = ""
     recording_fps: int = 15
     stt_model: str = "large-v3-turbo"  # large-v3-turbo | distil-large-v3 | small | base
+    prewarm_stt: bool = True
+    voice_clean_enabled: bool = True
+    voiceprint_enabled: bool = True
+    voiceprint_threshold: float = 0.55
     sync_antigravity_transcripts: bool = True
     sync_claude_transcripts: bool = True
     sync_codex_transcripts: bool = True
