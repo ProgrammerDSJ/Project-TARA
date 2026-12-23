@@ -14,7 +14,7 @@ Every memory, observation, rule, and chat transcript is stored locally in **plai
 2. **Human-Readable, Event-Sourced Brain (`tara-brain`):** Backed by an immutable append-only SQLite WAL event ledger (`events`) + instant FTS5 full-text search + automatic Markdown projections (`Daily/`, `Chats/`, `Knowledge/`). Nothing is silently overwritten; every index can be rebuilt in seconds.
 3. **Zero Token Bloat with Lazy MCP Routing (`tara-router`):** Heavy MCP servers (`blender`, `filmcraft`, `graphify`, `context7`, `filesystem`, etc.) stay **dormant (0 RAM, 0 startup time, 0 schema tokens)** in `~/.tara/mcp_registry.json` until TARA chooses to wake and call them via 3 compact tools.
 4. **Instant Read-Only Screen Awareness (`tara-screen`):** Reads active windows, browser URLs, semantic Windows UI Automation (UIA) control trees, visible text, and clipboard state in ~15–80ms — no expensive screenshot-click loops required.
-5. **100% Local Real-Time Voice Dictation + Voiceprint Lock (`voice/`):** Powered by `faster-whisper` (`large-v3-turbo` with CUDA 12 GPU acceleration + startup pre-warm), incremental **GTCRN** neural speech denoising (`sherpa-onnx`), and **WeSpeaker ResNet34-LM** local voiceprint verification (`~/.tara/voiceprint.npy`) — zero cloud STT API keys, zero background TV/speaker bleed.
+5. **100% Local Voice Stack (`voice/`):** Always-on **`"Hey TARA!"` wake-word listener** (`sherpa-onnx` Zipformer KWS, ~3% CPU), **WeSpeaker ResNet34-LM** local voiceprint lock (`~/.tara/voiceprint.npy`), incremental **GTCRN** neural speech denoising, and startup-prewarmed `faster-whisper` (`large-v3-turbo` CUDA 12 + CPU fallback) — zero cloud STT API keys, zero background TV/speaker bleed.
 6. **Clean Code vs. Data Separation:** All personal config, databases, and captures stay in `~/.tara/` and your chosen Brain folder — never inside the repository.
 
 ---
@@ -79,7 +79,7 @@ Project-TARA/
 │   ├── brain-mcp/              # Phase 1: Event-sourced memory, vault search & multi-agent chat ingest
 │   ├── screen-mcp/             # Phase 2: Strictly read-only Win32 + Windows UIA screen awareness
 │   └── mcp-router/             # Lazy on-demand stdio MCP router (timeout-guarded JSON-RPC 2.0)
-└── voice/                      # Phase 2.1 + 2.3: Real-time dictation, GTCRN denoiser, WeSpeaker voiceprint lock & enrollment UI
+└── voice/                      # Phase 2.1–2.4: 'Hey TARA!' wake word, GTCRN denoiser, WeSpeaker voiceprint lock & live Whisper dictation
 ```
 
 ---
@@ -148,8 +148,9 @@ Double-click `uninstall.bat` (or run `python uninstall_tara.py`). It cleanly rem
 - [x] **Phase 2.1 — Live Local Voice Dictation:** Manual start/stop real-time `faster-whisper` (`large-v3-turbo` CUDA 12 + CPU fallback) with rolling commit buffer and silence gating.
 - [x] **Phase 2.2 — Self-Hiding Capture & Window/Tab Snip Chooser:** Apply Windows `WDA_EXCLUDEFROMCAPTURE` so TARA is invisible to every screenshot/recording, ignore TARA's own PID when capturing the active window behind her, and add hover-to-pick window/tab snipping.
 - [x] **Phase 2.3 — Voice Cleaning & Voiceprint Lock:** Startup STT/denoiser/verifier pre-warm (0ms mic start), real-time incremental high-pass + **GTCRN** neural denoising + soft voice leveling (`voice/audio_cleaner.py`), and 15-second **WeSpeaker ResNet34-LM** local voiceprint enrollment & live verification gate (`~/.tara/voiceprint.npy`) so TARA transcribes *only* your voice.
+- [x] **Phase 2.4 — Always-On `"Hey TARA!"` Wake Word & Persistent `Persona.md`:** Low-CPU `sherpa-onnx` English Zipformer keyword spotter (`voice/wake_word.py`) gated by your local voiceprint to summon TARA and start live dictation hands-free, plus editable `Knowledge/Persona.md` with per-conversation guaranteed identity injection across all adapters.
 - [ ] **Phase 3 — `windows-mcp` (Fast OS-Level Desktop Control):** Native URI intents + Windows UIA execution patterns (`InvokePattern`, `ValuePattern`) + tiered safety confirmations + `Ctrl + Alt + Esc` global kill switch.
-- [ ] **Phase 4 — Full Personal Voice Agent:** Always-on `"Hey TARA!"` wake word (`sherpa-onnx` KWS) gated by your voiceprint + low-latency local streaming TTS (`Kokoro-82M`) with conversational barge-in.
+- [ ] **Phase 4 — Full Conversational Voice Agent:** Low-latency local streaming TTS (`Kokoro-82M`), hands-free auto-send VAD, and natural conversational barge-in.
 - [ ] **Phase 5 — Zero-Token Automations & Workflows:** Compile-once declarative YAML workflows triggered by cron, folder watchers, OS events, or voice — running deterministically via local Python/MCPs (0 cloud tokens) with local Ollama for formatting and frontier models only as self-healing fallback.
 
 ---

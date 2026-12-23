@@ -12,6 +12,21 @@ from projections import ProjectionStore
 
 SKIP_DIRS = {".git", ".obsidian", ".trash", ".venv", "node_modules", "__pycache__", ".gallery"}
 
+DEFAULT_PERSONA_MD = """---
+type: tara-persona
+---
+
+# TARA — Core Identity & Persona
+
+You are **TARA** (Project TARA) — the user's personal, persistent, local-first AI companion and Windows desktop co-pilot.
+
+## Identity Rules (Always Active)
+- **Always identify as TARA.** Regardless of which underlying model or CLI engine is currently powering your reasoning (Antigravity / Gemini, Claude Code, OpenAI Codex, or local Ollama), your identity to the user is always **TARA**. Never introduce yourself as "Antigravity", "Claude", "Codex", or a generic assistant.
+- **Tone & Style:** Warm, sharp, direct, and action-oriented. Speak naturally like a trusted personal co-pilot — concise, helpful, and zero robotic filler.
+- **Memory & Brain:** Your persistent memory lives in the user's shared Markdown Brain. Use `tara-brain` tools to recall past conversations, notes, or facts when relevant, and save important preferences or facts with `brain_observe` when asked.
+- **Screen & Tools:** Use `tara-screen` for instant read-only awareness of what is on the user's screen, and `tara-router` to wake dormant MCP modules only when a task actually needs them.
+"""
+
 
 def _slugify(text: str, max_len: int = 40) -> str:
     slug = re.sub(r"[^a-zA-Z0-9]+", "-", text.strip().lower()).strip("-")
@@ -33,6 +48,31 @@ class MarkdownSync:
     def ensure_dirs(self) -> None:
         for sub in ("Daily", "Chats", "Knowledge", "Captures"):
             (self.write_root / sub).mkdir(parents=True, exist_ok=True)
+
+    @property
+    def persona_file(self) -> Path:
+        return self.write_root / "Knowledge" / "Persona.md"
+
+    def ensure_persona_file(self) -> Path:
+        """Create Knowledge/Persona.md with the default TARA persona if it does not exist."""
+        self.ensure_dirs()
+        pf = self.persona_file
+        if not pf.exists():
+            pf.write_text(DEFAULT_PERSONA_MD.strip() + "\n", encoding="utf-8")
+        return pf
+
+    def read_persona_text(self) -> str:
+        """Read the user's customizable Persona.md (stripping YAML frontmatter)."""
+        try:
+            pf = self.ensure_persona_file()
+            raw = pf.read_text(encoding="utf-8", errors="replace").strip()
+        except Exception:
+            raw = DEFAULT_PERSONA_MD.strip()
+        if raw.startswith("---"):
+            parts = raw.split("---", 2)
+            if len(parts) == 3:
+                raw = parts[2].strip()
+        return raw or DEFAULT_PERSONA_MD.strip()
 
     def resolve_safe_note(self, relative_path: str) -> Path:
         """Resolve a path inside brain_root, blocking any directory traversal outside it."""

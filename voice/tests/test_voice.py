@@ -164,13 +164,17 @@ def test_ui_mic_button_filtered_state_and_voice_dialogs(tmp_path: Path) -> None:
     assert w._dictating is False
     assert not w.dictate_lbl.isVisible()
 
-    # Verify SettingsDialog and VoiceEnrollDialog instantiate and round-trip Phase 2.3 config
+    # Verify SettingsDialog and VoiceEnrollDialog instantiate and round-trip Phase 2.3 + 2.4 config
     vp = VoiceprintManager(voiceprint_path=tmp_path / "test_vp.npy")
     cfg = TaraConfig(
         prewarm_stt=True,
         voice_clean_enabled=True,
         voiceprint_enabled=True,
         voiceprint_threshold=0.62,
+        wake_word_enabled=True,
+        wake_phrase="Hey TARA, Hi TARA",
+        wake_threshold=0.22,
+        wake_auto_dictate=True,
     )
     sdlg = SettingsDialog(cfg, voiceprint=vp)
     out_cfg = sdlg.build_config()
@@ -178,6 +182,10 @@ def test_ui_mic_button_filtered_state_and_voice_dialogs(tmp_path: Path) -> None:
     assert out_cfg.voice_clean_enabled is True
     assert out_cfg.voiceprint_enabled is True
     assert out_cfg.voiceprint_threshold == 0.62
+    assert out_cfg.wake_word_enabled is True
+    assert out_cfg.wake_phrase == "Hey TARA, Hi TARA"
+    assert out_cfg.wake_threshold == 0.22
+    assert out_cfg.wake_auto_dictate is True
 
     edlg = VoiceEnrollDialog(voiceprint=vp, threshold=0.62)
     assert "Phrase 1 of 3" in edlg.step_lbl.text()
@@ -194,3 +202,55 @@ def test_dictator_configure_clamps_threshold(tmp_path: Path) -> None:
     assert d._clean_audio is False
     assert d._voiceprint_enabled is False
     assert d._voiceprint_threshold == 0.90
+
+
+def test_wake_word_bpe_encoding_and_kws_loader(tmp_path: Path) -> None:
+    from voice.wake_word import WakeWordListener, build_keywords_file, encode_phrase_to_bpe
+
+    sample_vocab = {"\u2581HE", "Y", "\u2581TA", "RA", "\u2581HI", "\u2581OKAY"}
+    bpe, label = encode_phrase_to_bpe("Hey TARA!", sample_vocab)
+    assert bpe == "\u2581HE Y \u2581TA RA"
+    assert label == "HEY_TARA"
+
+    tokens_file = tmp_path / "tokens.txt"
+    tokens_file.write_text(
+        "\n".join(f"{t} {i}" for i, t in enumerate(sorted(sample_vocab))) + "\n",
+        encoding="utf-8",
+    )
+    kw_file = build_keywords_file("Hey TARA, Hi TARA", tokens_file, tmp_path / "kw.txt")
+    content = kw_file.read_text(encoding="utf-8")
+    assert "\u2581HE Y \u2581TA RA @HEY_TARA" in content
+    assert "\u2581HI \u2581TA RA @HI_TARA" in content
+
+    # Verify real sherpa-onnx KeywordSpotter initializes cleanly if cached/online
+    wl = WakeWordListener(wake_phrase="Hey TARA", keywords_path=tmp_path / "live_kw.txt")
+    assert wl.ensure_loaded() is True
+
+
+def test_agy_adapter_persona_injection_never_silently_dropped(monkeypatch) -> None:
+    from adapters.agy_adapter import AgyAdapter
+    from config import TaraConfig
+
+    monkeypatch.setattr(TaraConfig, "resolved_agy_path", lambda self: None)
+    cfg = TaraConfig()
+    ad = AgyAdapter(cfg)
+    assert ad._should_inject_persona("<tara_persona>TARA</tara_persona>") is True
+
+    # Simulate Turn 1 succeeding for cid-1
+    ad._conversation_id = "cid-1"
+    ad._resume_id = "cid-1"
+    ad._injected_cids.add("cid-1")
+    ad._needs_persona_injection = False
+    assert ad._should_inject_persona("<tara_persona>TARA</tara_persona>") is False
+
+    # Resuming an unseen conversation (e.g. an Antigravity IDE chat) MUST re-inject TARA persona
+    ad.resume_session("ide-cid-99")
+    assert ad._should_inject_persona("<tara_persona>TARA</tara_persona>") is True
+
+    # Starting a new session MUST inject TARA persona
+    ad.new_session()
+    assert ad._should_inject_persona("<tara_persona>TARA</tara_persona>") is True
+
+    # Reconfiguring (e.g. Save Settings) before any cid was injected MUST still inject persona
+    ad.reconfigure(cfg)
+    assert ad._should_inject_persona("<tara_persona>TARA</tara_persona>") is True

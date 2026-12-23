@@ -65,6 +65,10 @@ class TaraConfig:
     voice_clean_enabled: bool = True
     voiceprint_enabled: bool = True
     voiceprint_threshold: float = 0.55
+    wake_word_enabled: bool = True
+    wake_phrase: str = "Hey TARA"
+    wake_threshold: float = 0.25
+    wake_auto_dictate: bool = True
     sync_antigravity_transcripts: bool = True
     sync_claude_transcripts: bool = True
     sync_codex_transcripts: bool = True

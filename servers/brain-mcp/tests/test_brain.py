@@ -139,11 +139,22 @@ def test_chat_logging_and_antigravity_transcript_ingestion(tmp_path: Path) -> No
     assert len(ag_md_files) == 1
     assert (brain_root / "TARA" / "Chats" / "INDEX.md").exists()
 
-    # Verify Turn-1 core context has TARA identity + active rules (and does NOT bleed raw old chats!)
+    # Verify Turn-1 core context has editable Persona.md + active rules (and does NOT bleed raw old chats!)
     svc.observe("Always reply concisely", kind="rule", entity="TARA")
     ctx = svc.build_core_context("Ollama")
-    assert "<tara_context>" in ctx and "Always reply concisely" in ctx
+    assert "<tara_persona>" in ctx and "Always reply concisely" in ctx
+    assert "Always identify as TARA" in ctx
+    assert (brain_root / "TARA" / "Knowledge" / "Persona.md").exists()
     assert "localhost:11434" not in ctx
+
+    # Verify custom Persona.md edits are picked up by both BrainService and zero-DB fallback
+    from brain_service import build_fallback_persona_context
+
+    (brain_root / "TARA" / "Knowledge" / "Persona.md").write_text(
+        "# Custom TARA\nSpeak like a calm mission-control co-pilot.\n", encoding="utf-8"
+    )
+    assert "mission-control co-pilot" in svc.build_core_context()
+    assert "mission-control co-pilot" in build_fallback_persona_context(brain_root, "TARA")
 
     # 4. Pull full turn history
     turns = svc.get_chat("ag-conv-99")

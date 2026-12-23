@@ -449,6 +449,7 @@ class SpotlightWidget(QWidget):
     resume_chat_requested = Signal(str)
     settings_requested = Signal()
     voice_enroll_requested = Signal()
+    toggle_wake_requested = Signal()
     toggle_orb_requested = Signal()
     adapter_selected = Signal(str)
     model_selected = Signal(str)
@@ -479,6 +480,8 @@ class SpotlightWidget(QWidget):
         self._dictating = False
         self._dictate_filtered = False
         self._dictate_seconds = 0
+        self._wake_enabled = True
+        self._wake_phrase = "Hey TARA"
         self._dictate_timer = QTimer(self)
         self._dictate_timer.setInterval(1000)
         self._dictate_timer.timeout.connect(self._tick_dictate)
@@ -1184,6 +1187,11 @@ class SpotlightWidget(QWidget):
         menu.addAction("Open captures folder", self._open_captures)
         menu.addSeparator()
         menu.addAction("Show / hide floating orb", self.toggle_orb_requested.emit)
+        wake_state = "On" if self._wake_enabled else "Off"
+        menu.addAction(
+            f'Wake word ("{self._wake_phrase}"): {wake_state}',
+            self.toggle_wake_requested.emit,
+        )
         menu.addAction("Voiceprint Enrollment…", self.voice_enroll_requested.emit)
         menu.addAction("Settings…", self.settings_requested.emit)
         menu.addSeparator()
@@ -1312,6 +1320,10 @@ class SpotlightWidget(QWidget):
         else:
             self.rec_btn.setIcon(make_icon("record", "#A1A1AA", 15))
             self.rec_btn.setToolTip("Record screen (Ctrl+Shift+R)")
+
+    def set_wake_state(self, enabled: bool, phrase: str = "Hey TARA") -> None:
+        self._wake_enabled = bool(enabled)
+        self._wake_phrase = (phrase or "Hey TARA").strip()
 
     def set_dictation_state(self, state: str, label: str) -> None:
         if state == "listening":
@@ -1444,6 +1456,7 @@ class SettingsDialog(QDialog):
     """Warm charcoal Settings dialog for Project TARA."""
 
     login_requested = Signal()
+    edit_persona_requested = Signal()
 
     def __init__(
         self,
@@ -1456,7 +1469,8 @@ class SettingsDialog(QDialog):
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("Project TARA — Settings")
-        self.setMinimumWidth(490)
+        self.setMinimumWidth(520)
+        self.resize(540, 620)
         self._voiceprint = voiceprint or VoiceprintManager()
         self._cleaner = cleaner or AudioCleaner(enable_neural=True)
         self.setStyleSheet(
@@ -1469,14 +1483,23 @@ class SettingsDialog(QDialog):
             "QPushButton { background-color: #242429; color: #F4F4F5; "
             "border: 1px solid #35353C; border-radius: 8px; padding: 6px 12px; }"
             "QPushButton:hover { background-color: #2E2E35; }"
+            "QScrollArea { background: transparent; border: none; }"
         )
         self._config = config
 
         layout = QVBoxLayout(self)
-        layout.setSpacing(8)
+        layout.setSpacing(10)
 
-        form = QFormLayout()
-        form.setSpacing(7)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll_body = QWidget()
+        scroll_body.setStyleSheet("background: transparent;")
+        form = QFormLayout(scroll_body)
+        form.setContentsMargins(2, 2, 8, 2)
+        form.setSpacing(8)
+        scroll.setWidget(scroll_body)
+        layout.addWidget(scroll, stretch=1)
 
         self.adapter_combo = QComboBox()
         for aid, label in (adapters or [("agy", "Antigravity")]):
@@ -1607,12 +1630,45 @@ class SettingsDialog(QDialog):
         form.addRow("Voiceprint:", vp_btn_row)
         self._refresh_voiceprint_status()
 
-        layout.addLayout(form)
+        # ── Always-On "Hey TARA!" Wake Word ───────────────────────────────────
+        self.wake_check = QCheckBox('Enable "Hey TARA!" always-on wake word (voiceprint-gated)')
+        self.wake_check.setChecked(config.wake_word_enabled)
+        form.addRow("", self.wake_check)
+
+        self.wake_phrase_edit = QLineEdit(config.wake_phrase or "Hey TARA")
+        self.wake_phrase_edit.setPlaceholderText("Hey TARA")
+        self.wake_phrase_edit.setToolTip(
+            "English wake phrase (comma-separated aliases supported, e.g. 'Hey TARA, Hi TARA')"
+        )
+        form.addRow("Wake Phrase:", self.wake_phrase_edit)
+
+        wake_thresh_row = QHBoxLayout()
+        self.wake_slider = QSlider(Qt.Horizontal)
+        self.wake_slider.setRange(10, 50)
+        self.wake_slider.setValue(int(round(config.wake_threshold * 100)))
+        self.wake_slider.setToolTip(
+            "Lower = easier to trigger (0.15 Sensitive), Higher = stricter (0.35–0.45 Strict)"
+        )
+        self.wake_val_lbl = QLabel(f"{self.wake_slider.value() / 100:.2f}")
+        self.wake_val_lbl.setMinimumWidth(34)
+        self.wake_slider.valueChanged.connect(
+            lambda v: self.wake_val_lbl.setText(f"{v / 100:.2f}")
+        )
+        wake_thresh_row.addWidget(self.wake_slider, stretch=1)
+        wake_thresh_row.addWidget(self.wake_val_lbl)
+        form.addRow("Wake Threshold:", wake_thresh_row)
+
+        self.wake_auto_dictate_check = QCheckBox("Start live voice dictation automatically when woken")
+        self.wake_auto_dictate_check.setChecked(config.wake_auto_dictate)
+        form.addRow("", self.wake_auto_dictate_check)
 
         acct_row = QHBoxLayout()
         login_btn = QPushButton("Switch Antigravity Account…")
         login_btn.clicked.connect(self.login_requested.emit)
+        persona_btn = QPushButton("Edit Persona.md…")
+        persona_btn.clicked.connect(self.edit_persona_requested.emit)
         acct_row.addWidget(login_btn)
+        acct_row.addWidget(persona_btn)
         acct_row.addStretch(1)
         layout.addLayout(acct_row)
 
@@ -1684,6 +1740,10 @@ class SettingsDialog(QDialog):
             voice_clean_enabled=self.voice_clean_check.isChecked(),
             voiceprint_enabled=self.voiceprint_check.isChecked(),
             voiceprint_threshold=round(self.vp_slider.value() / 100.0, 2),
+            wake_word_enabled=self.wake_check.isChecked(),
+            wake_phrase=self.wake_phrase_edit.text().strip() or "Hey TARA",
+            wake_threshold=round(self.wake_slider.value() / 100.0, 2),
+            wake_auto_dictate=self.wake_auto_dictate_check.isChecked(),
             sync_antigravity_transcripts=self._config.sync_antigravity_transcripts,
             sync_claude_transcripts=self._config.sync_claude_transcripts,
             sync_codex_transcripts=self._config.sync_codex_transcripts,

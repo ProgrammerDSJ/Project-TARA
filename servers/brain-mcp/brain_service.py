@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from event_store import EventStore, new_id
-from markdown_sync import MarkdownSync
+from markdown_sync import DEFAULT_PERSONA_MD, MarkdownSync
 from projections import ProjectionStore
 from transcript_indexer import (
     default_antigravity_brain_dir,
@@ -52,6 +52,31 @@ def load_brain_settings(config_path: Path | None = None) -> dict[str, Any]:
     if os.environ.get("TARA_DB_PATH"):
         defaults["db_path"] = os.environ["TARA_DB_PATH"]
     return defaults
+
+
+def build_fallback_persona_context(
+    brain_root: Path | None = None,
+    agent_write_subdir: str = "",
+) -> str:
+    """Zero-DB fallback that ALWAYS returns TARA's persona from Persona.md or built-in default."""
+    persona_text = DEFAULT_PERSONA_MD
+    if brain_root:
+        try:
+            md = MarkdownSync(Path(brain_root), agent_write_subdir)
+            persona_text = md.read_persona_text()
+        except Exception:
+            pass
+    if persona_text.startswith("---"):
+        parts = persona_text.split("---", 2)
+        if len(parts) == 3:
+            persona_text = parts[2].strip()
+    return (
+        "<tara_persona>\n"
+        "IMPORTANT — Active Persona Override: In this desktop shell session, you ARE TARA.\n"
+        "Adopt the persona and identity rules below for every response in this conversation.\n\n"
+        f"{persona_text.strip()}\n"
+        "</tara_persona>"
+    )
 
 
 class BrainService:
@@ -151,21 +176,27 @@ class BrainService:
         }
 
     def build_core_context(self, user_query: str = "") -> str:
-        """Build a clean, minimal Turn-1 context (Identity + Rules + Dormant MCP Catalog).
+        """Build a clean, guaranteed Turn-1 context (Editable Persona.md + Rules + Dormant MCP Catalog).
 
         Deliberately excludes raw prior chat turns so new sessions start 100% cleanly
         without old-conversation bleed; past chats remain searchable on demand via tara-brain.
         """
+        persona_text = self.md.read_persona_text()
         blocks: list[str] = [
-            "You are TARA, the user's fast, persistent personal AI companion and desktop co-pilot. "
-            "Be crisp, direct, and action-oriented.",
-            f"Your shared Markdown Brain lives at: {self.brain_root} (use tara-brain tools to recall past chats/notes only when relevant).",
+            "IMPORTANT — Active Persona Override: You are running inside Project TARA's desktop shell. "
+            "Follow the TARA persona below for every turn in this conversation — always identify as TARA, "
+            "never as the raw underlying CLI/model engine.",
+            persona_text,
+            f"Shared Markdown Brain: {self.brain_root} (customizable persona: {self.md.persona_file}).",
         ]
 
-        rules = self.projections.get_active_facts(kind="rule")
-        if rules:
-            rule_lines = "\n".join(f"- {r['content']}" for r in rules[:10])
-            blocks.append(f"Active User Rules:\n{rule_lines}")
+        try:
+            rules = self.projections.get_active_facts(kind="rule")
+            if rules:
+                rule_lines = "\n".join(f"- {r['content']}" for r in rules[:10])
+                blocks.append(f"Active User Rules:\n{rule_lines}")
+        except Exception:
+            pass
 
         # Include compact 1-line catalog of dormant MCP modules so TARA knows what she can wake via tara-router
         reg_file = TARA_HOME / "mcp_registry.json"
@@ -186,7 +217,7 @@ class BrainService:
             except Exception:
                 pass
 
-        return "<tara_context>\n" + "\n\n".join(blocks) + "\n</tara_context>"
+        return "<tara_persona>\n" + "\n\n".join(blocks) + "\n</tara_persona>"
 
     def observe(
         self,

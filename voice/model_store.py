@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import tarfile
 import urllib.request
 from pathlib import Path
 from typing import Callable
@@ -19,6 +20,12 @@ SPEAKER_MODEL_NAME = "wespeaker_en_voxceleb_resnet34_LM.onnx"
 SPEAKER_MODEL_URL = (
     "https://github.com/k2-fsa/sherpa-onnx/releases/download/"
     "speaker-recongition-models/wespeaker_en_voxceleb_resnet34_LM.onnx"
+)
+
+KWS_DIR_NAME = "sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01"
+KWS_ARCHIVE_URL = (
+    "https://github.com/k2-fsa/sherpa-onnx/releases/download/"
+    f"kws-models/{KWS_DIR_NAME}.tar.bz2"
 )
 
 
@@ -80,3 +87,35 @@ def ensure_speaker_model(
     """Return path to cached WeSpeaker ResNet34-LM ONNX (~25 MB), downloading if needed."""
     root = models_dir or MODELS_DIR
     return download_model(SPEAKER_MODEL_URL, root / SPEAKER_MODEL_NAME, on_progress=on_progress)
+
+
+def ensure_kws_model(
+    models_dir: Path | None = None,
+    on_progress: Callable[[int, int], None] | None = None,
+) -> Path:
+    """Return directory of cached English Zipformer KWS model (~17 MB), downloading & extracting if needed."""
+    root = models_dir or MODELS_DIR
+    target_dir = root / KWS_DIR_NAME
+    if (target_dir / "tokens.txt").exists() and any(target_dir.glob("encoder*.onnx")):
+        return target_dir
+
+    archive = root / f"{KWS_DIR_NAME}.tar.bz2"
+    download_model(KWS_ARCHIVE_URL, archive, timeout=90, on_progress=on_progress)
+    try:
+        with tarfile.open(archive, "r:bz2") as tf:
+            # Safe extraction inside `root`
+            root_res = root.resolve()
+            for member in tf.getmembers():
+                dest = (root / member.name).resolve()
+                try:
+                    dest.relative_to(root_res)
+                except ValueError:
+                    continue
+                tf.extract(member, path=root)
+    finally:
+        try:
+            if archive.exists():
+                archive.unlink()
+        except Exception:
+            pass
+    return target_dir

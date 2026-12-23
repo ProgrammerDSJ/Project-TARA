@@ -95,7 +95,8 @@ class AgyAdapter(BaseAgentAdapter):
         # Always start clean on fresh app launch (never silently hijack an old conversation!)
         self._conversation_id: str | None = None
         self._resume_id: str | None = None
-        self._is_first_turn: bool = True
+        self._injected_cids: set[str] = set()
+        self._needs_persona_injection: bool = True
 
         self._proc: subprocess.Popen | None = None
         self._proc_lock = threading.Lock()
@@ -151,6 +152,10 @@ class AgyAdapter(BaseAgentAdapter):
 
     def reconfigure(self, config: TaraConfig) -> None:
         self._config = config
+        if self._conversation_id:
+            self._resume_id = self._conversation_id
+        if not self._resume_id or self._resume_id not in self._injected_cids:
+            self._needs_persona_injection = True
         self._stop_persistent_proc()
         self._check_ready()
 
@@ -160,6 +165,8 @@ class AgyAdapter(BaseAgentAdapter):
             # Preserve active conversation when switching models mid-session
             if self._conversation_id:
                 self._resume_id = self._conversation_id
+            if not self._resume_id or self._resume_id not in self._injected_cids:
+                self._needs_persona_injection = True
             self._stop_persistent_proc()
 
     def new_session(self) -> None:
@@ -167,7 +174,7 @@ class AgyAdapter(BaseAgentAdapter):
         self._stop_persistent_proc()
         self._conversation_id = None
         self._resume_id = None
-        self._is_first_turn = True
+        self._needs_persona_injection = True
         self._check_ready()
 
     def resume_session(self, conversation_id: str) -> None:
@@ -175,7 +182,10 @@ class AgyAdapter(BaseAgentAdapter):
         if not conversation_id.startswith(("claude_", "codex_", "ollama_")):
             self._conversation_id = conversation_id
             self._resume_id = conversation_id
-            self._is_first_turn = False
+            # Inject TARA persona if this session hasn't received it yet (e.g. IDE chat or fresh boot)
+            self._needs_persona_injection = conversation_id not in self._injected_cids
+        else:
+            self._needs_persona_injection = True
         self.status_changed.emit("ready", "Resumed chat")
 
     def cancel_current(self) -> None:
@@ -207,13 +217,24 @@ class AgyAdapter(BaseAgentAdapter):
             daemon=True,
         ).start()
 
-    def _build_prompt(self, prompt: str, attachments: list[str], context_block: str) -> str:
+    def _should_inject_persona(self, context_block: str) -> bool:
+        if not context_block:
+            return False
+        if self._needs_persona_injection:
+            return True
+        if not self._conversation_id or self._conversation_id not in self._injected_cids:
+            return True
+        return False
+
+    def _build_prompt(
+        self, prompt: str, attachments: list[str], context_block: str, *, inject_persona: bool
+    ) -> str:
         text = prompt.strip()
         valid_files = [str(Path(p).resolve()) for p in attachments if Path(p).exists()]
         parts: list[str] = []
 
-        # Inject TARA core identity + Rules ONLY on Turn 1 (keeps prompt caching warm & clean!)
-        if context_block and self._is_first_turn:
+        # Inject TARA core persona + Rules whenever starting/joining an un-injected session
+        if inject_persona and context_block:
             parts.append(context_block)
 
         if valid_files:
@@ -282,11 +303,13 @@ class AgyAdapter(BaseAgentAdapter):
             return self._proc
 
     def _run_turn(self, prompt: str, attachments: list[str], context_block: str) -> None:
-        full_prompt = self._build_prompt(prompt, attachments, context_block)
-        if not full_prompt:
-            return
-
         with self._turn_lock:
+            inject_persona = self._should_inject_persona(context_block)
+            full_prompt = self._build_prompt(
+                prompt, attachments, context_block, inject_persona=inject_persona
+            )
+            if not full_prompt:
+                return
             self.status_changed.emit("busy", "Thinking…")
             collected: list[str] = []
             final_response: str | None = None
@@ -370,7 +393,12 @@ class AgyAdapter(BaseAgentAdapter):
                         # Turn complete — leave `proc` warm and alive for next turn!
                         break
 
-                self._is_first_turn = False
+                if inject_persona and self._conversation_id:
+                    self._injected_cids.add(self._conversation_id)
+                    self._needs_persona_injection = False
+                elif self._conversation_id and self._conversation_id not in self._injected_cids:
+                    # Server allocated an unexpected fresh conversation ID; inject persona on next turn
+                    self._needs_persona_injection = True
                 output = (final_response if final_response is not None else "".join(collected)).strip()
                 if not output:
                     stderr_hint = ""

@@ -21,7 +21,7 @@ for _p in (str(_REPO_ROOT), str(_SHELL_DIR), str(_BRAIN_DIR)):
 from adapters.adapter_registry import create_adapter, detect_available_adapters
 from adapters.agy_adapter import FALLBACK_MODELS
 from adapters.base import BaseAgentAdapter
-from brain_service import BrainService
+from brain_service import BrainService, build_fallback_persona_context
 from capture import (
     ScreenRecorder,
     SnipOverlay,
@@ -39,6 +39,7 @@ from ui_floating import (
 )
 from voice.dictator import RealtimeDictator
 from voice.enroll_dialog import VoiceEnrollDialog
+from voice.wake_word import WakeWordListener
 
 
 def _build_tray_icon() -> QIcon:
@@ -66,6 +67,15 @@ class TaraApp:
             clean_audio=self.config.voice_clean_enabled,
             voiceprint_enabled=self.config.voiceprint_enabled,
             voiceprint_threshold=self.config.voiceprint_threshold,
+        )
+        self.wake_listener = WakeWordListener(
+            wake_phrase=self.config.wake_phrase,
+            kws_threshold=self.config.wake_threshold,
+            voiceprint=self.dictator.voiceprint,
+            cleaner=self.dictator.cleaner,
+            voiceprint_enabled=self.config.voiceprint_enabled,
+            voiceprint_threshold=self.config.voiceprint_threshold,
+            clean_audio=self.config.voice_clean_enabled,
         )
         self._snip_overlay: SnipOverlay | None = None
         self._available_models: list[tuple[str, str]] = list(FALLBACK_MODELS)
@@ -100,7 +110,9 @@ class TaraApp:
         self.spotlight.resume_chat_requested.connect(self._on_resume_chat)
         self.spotlight.settings_requested.connect(self.open_settings)
         self.spotlight.voice_enroll_requested.connect(self.open_voice_enrollment)
+        self.spotlight.toggle_wake_requested.connect(self.toggle_wake_word)
         self.spotlight.toggle_orb_requested.connect(self.toggle_orb)
+        self.spotlight.set_wake_state(self.config.wake_word_enabled, self.config.wake_phrase)
         self.spotlight.adapter_selected.connect(self._on_adapter_selected)
         self.spotlight.model_selected.connect(self._on_model_selected)
         self.spotlight.quit_requested.connect(self.quit)
@@ -109,14 +121,20 @@ class TaraApp:
         self.adapter.refresh_models_async()
 
         # Wire real-time local voice dictation
-        self.dictator.state_changed.connect(self.spotlight.set_dictation_state)
+        self.dictator.state_changed.connect(self._on_dictation_state_changed)
         self.dictator.transcript_updated.connect(self.spotlight.set_dictated_text)
         self.dictator.final_ready.connect(self.spotlight.set_dictated_text)
         self.dictator.error_occurred.connect(self._on_agent_error)
 
+        # Wire always-on "Hey TARA!" wake-word listener
+        self.wake_listener.wake_detected.connect(self._on_wake_detected)
+        self.wake_listener.state_changed.connect(self._on_wake_state_changed)
+
         # Pre-warm Whisper + GTCRN denoiser + speaker verifier in background for 0ms mic start
         if self.config.prewarm_stt:
             QTimer.singleShot(3000, self.dictator.prewarm_async)
+        if self.config.wake_word_enabled:
+            QTimer.singleShot(1500, self.wake_listener.start)
 
         # Sync external transcripts & populate Recent Chats in background so startup is instant
         self._sync_brain_async()
@@ -151,6 +169,10 @@ class TaraApp:
         act_voice = QAction("Voiceprint Enrollment…", menu)
         act_voice.triggered.connect(self.open_voice_enrollment)
         menu.addAction(act_voice)
+
+        self.act_wake_toggle = QAction(self._wake_menu_label(), menu)
+        self.act_wake_toggle.triggered.connect(self.toggle_wake_word)
+        menu.addAction(self.act_wake_toggle)
 
         act_settings = QAction("Settings…", menu)
         act_settings.triggered.connect(self.open_settings)
@@ -231,6 +253,11 @@ class TaraApp:
                 context_block = self.brain.build_core_context(prompt)
             except Exception:
                 context_block = ""
+        if not context_block.strip():
+            context_block = build_fallback_persona_context(
+                Path(self.config.brain_root) if self.config.brain_root else None,
+                self.config.agent_write_subdir,
+            )
         self.adapter.send_message(prompt, attachments, context_block=context_block)
 
     def _on_adapter_selected(self, adapter_id: str) -> None:
@@ -419,8 +446,51 @@ class TaraApp:
                 detail = f"\n{self.recorder.last_error}" if self.recorder.last_error else ""
                 self.spotlight.show_error(f"Recording stopped, but no video file was saved.{detail}")
 
+    def _wake_menu_label(self) -> str:
+        state = "On" if self.config.wake_word_enabled else "Off"
+        return f'Wake Word ("{self.config.wake_phrase}"): {state}'
+
+    def _on_wake_state_changed(self, state: str, label: str) -> None:
+        if state == "listening":
+            self.tray.setToolTip(f'Project TARA — {label} (Ctrl+Shift+Space)')
+        else:
+            self.tray.setToolTip("Project TARA (Ctrl+Shift+Space)")
+
+    def _on_wake_detected(self, phrase: str, score: float) -> None:
+        self.wake_listener.pause()
+        self.spotlight.summon()
+        self.spotlight.status_badge.setText(f'✦ Woken by "{phrase}"')
+        if self.config.wake_auto_dictate and not self.dictator.is_listening:
+            QTimer.singleShot(140, self._start_dictation_after_wake)
+
+    def _start_dictation_after_wake(self) -> None:
+        if not self.dictator.is_listening:
+            existing = self.spotlight.input_edit.toPlainText()
+            self.dictator.start(existing_text=existing)
+
+    def _on_dictation_state_changed(self, state: str, label: str) -> None:
+        self.spotlight.set_dictation_state(state, label)
+        if state in ("idle", "error") and self.config.wake_word_enabled:
+            QTimer.singleShot(250, self.wake_listener.resume)
+
+    def toggle_wake_word(self) -> None:
+        self.config.wake_word_enabled = not self.config.wake_word_enabled
+        save_config(self.config)
+        self.wake_listener.configure(
+            enabled=self.config.wake_word_enabled,
+            wake_phrase=self.config.wake_phrase,
+            kws_threshold=self.config.wake_threshold,
+            voiceprint_enabled=self.config.voiceprint_enabled,
+            voiceprint_threshold=self.config.voiceprint_threshold,
+            clean_audio=self.config.voice_clean_enabled,
+        )
+        self.spotlight.set_wake_state(self.config.wake_word_enabled, self.config.wake_phrase)
+        if hasattr(self, "act_wake_toggle"):
+            self.act_wake_toggle.setText(self._wake_menu_label())
+
     def toggle_dictation(self) -> None:
         if not self.dictator.is_listening:
+            self.wake_listener.pause()
             self.spotlight.summon()
             existing = self.spotlight.input_edit.toPlainText()
             self.dictator.start(existing_text=existing)
@@ -430,16 +500,38 @@ class TaraApp:
     def open_voice_enrollment(self) -> None:
         if self.dictator.is_listening:
             self.dictator.stop()
-        dlg = VoiceEnrollDialog(
-            voiceprint=self.dictator.voiceprint,
-            cleaner=self.dictator.cleaner,
-            threshold=self.config.voiceprint_threshold,
-            parent=self.spotlight if self.spotlight.isVisible() else None,
-        )
-        dlg.exec()
+        self.wake_listener.pause()
+        try:
+            dlg = VoiceEnrollDialog(
+                voiceprint=self.dictator.voiceprint,
+                cleaner=self.dictator.cleaner,
+                threshold=self.config.voiceprint_threshold,
+                parent=self.spotlight if self.spotlight.isVisible() else None,
+            )
+            dlg.exec()
+        finally:
+            if self.config.wake_word_enabled:
+                QTimer.singleShot(200, self.wake_listener.resume)
+
+    def open_persona_file(self) -> None:
+        try:
+            import os
+
+            if self.brain:
+                pf = self.brain.md.ensure_persona_file()
+            else:
+                from markdown_sync import MarkdownSync
+
+                pf = MarkdownSync(
+                    Path(self.config.brain_root), self.config.agent_write_subdir
+                ).ensure_persona_file()
+            os.startfile(str(pf))
+        except Exception as exc:
+            self.spotlight.show_error(f"Could not open Persona.md: {exc}")
 
     def open_settings(self) -> None:
         self._available_adapters = detect_available_adapters(self.config)
+        self.wake_listener.pause()
         dlg = SettingsDialog(
             self.config,
             adapters=self._available_adapters,
@@ -449,7 +541,9 @@ class TaraApp:
             parent=self.spotlight if self.spotlight.isVisible() else None,
         )
         dlg.login_requested.connect(self.adapter.launch_login)
-        if dlg.exec():
+        dlg.edit_persona_requested.connect(self.open_persona_file)
+        saved = bool(dlg.exec())
+        if saved:
             new_cfg = dlg.build_config()
             adapter_changed = new_cfg.active_adapter != self.adapter.adapter_id
             stt_changed = new_cfg.stt_model != self.config.stt_model
@@ -469,13 +563,27 @@ class TaraApp:
             )
             if self.config.prewarm_stt and stt_changed:
                 self.dictator.prewarm_async()
+            self.wake_listener.configure(
+                enabled=self.config.wake_word_enabled,
+                wake_phrase=self.config.wake_phrase,
+                kws_threshold=self.config.wake_threshold,
+                voiceprint_enabled=self.config.voiceprint_enabled,
+                voiceprint_threshold=self.config.voiceprint_threshold,
+                clean_audio=self.config.voice_clean_enabled,
+            )
+            self.spotlight.set_wake_state(self.config.wake_word_enabled, self.config.wake_phrase)
+            if hasattr(self, "act_wake_toggle"):
+                self.act_wake_toggle.setText(self._wake_menu_label())
             self.spotlight.set_current_model(self.config.model)
             if self.config.show_floating_orb:
                 self.orb.show()
             else:
                 self.orb.hide()
+        if self.config.wake_word_enabled:
+            QTimer.singleShot(200, self.wake_listener.resume)
 
     def quit(self) -> None:
+        self.wake_listener.stop()
         if self.dictator.is_listening:
             self.dictator.stop()
         if self.recorder.is_recording:
